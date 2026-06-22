@@ -1,0 +1,12 @@
+(* Source files for the sml-smt library, in dependency order.
+
+   The vendored sml-sat sources are loaded FIRST so that `structure Sat` is in
+   scope for smt.sml (the DPLL(T) loop delegates the propositional search to
+   the SAT solver). *)
+
+$(SML_LIB)/basis/basis.mlb
+
+../sml-sat/sources.mlb
+
+smt.sig
+smt.sml
