@@ -135,14 +135,14 @@ lib/github.com/sjqtentacles/
 examples/
   demo.sml      EUF / LRA / disjunction walkthrough
 test/
-  harness.sml / test.sml                     29 reference checks
+  harness.sml / test.sml                     47 reference checks
   entry.sml / main.sml
 tools/polybuild                              Poly/ML build wrapper
 ```
 
 ## Tests
 
-29 deterministic checks: EUF congruence closure (transitivity + congruence
+47 deterministic checks: EUF congruence closure (transitivity + congruence
 refuting disequalities, including a 2-ary function), the same EUF cores routed
 through the solver, LRA feasibility/infeasibility via Fourier-Motzkin (a
 strict-inequality system satisfiable only over the rationals), Boolean

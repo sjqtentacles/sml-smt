@@ -24,54 +24,73 @@ struct
     | FalseF
   datatype result = SAT | UNSAT
 
-  (* ---------- linear helpers (int coefficients) ---------- *)
+  (* ---------- linear helpers ---------- *)
 
+  (* variables sorted, repeats added up, zeros dropped; in IntInf, so no overflow *)
   fun normLin (coeffs, k) =
     let
+      val z = IntInf.fromInt 0
       fun ins (x, c) [] = [(x, c)]
         | ins (x, c) ((y, d) :: rest) =
             (case String.compare (x, y) of
                LESS => (x, c) :: (y, d) :: rest
-             | EQUAL => if c + d = 0 then rest else (y, c + d) :: rest
+             | EQUAL => if IntInf.+ (c, d) = z then rest else (y, IntInf.+ (c, d)) :: rest
              | GREATER => (y, d) :: ins (x, c) rest)
       val merged =
-        List.foldl (fn ((x, c), acc) => if c = 0 then acc else ins (x, c) acc) [] coeffs
+        List.foldl (fn ((x, c), acc) => if c = z then acc else ins (x, c) acc) [] coeffs
     in
       (merged, k)
+    end
+
+  fun toII (coeffs, k) =
+    normLin (List.map (fn (x, c) => (x, IntInf.fromInt c)) coeffs, IntInf.fromInt k)
+  fun negII (coeffs, k) = (List.map (fn (x, c) => (x, IntInf.~ c)) coeffs, IntInf.~ k)
+
+  (* Back to int, if every number is within +-(2^31 - 1).  The bound does not
+     depend on the compiler, so both build the same formula. *)
+  fun toInt (coeffs, k) =
+    let
+      val max = IntInf.fromInt 2147483647
+      fun fits c = IntInf.<= (IntInf.abs c, max)
+    in
+      if fits k andalso List.all (fn (_, c) => fits c) coeffs
+      then SOME (List.map (fn (x, c) => (x, IntInf.toInt c)) coeffs, IntInf.toInt k)
+      else NONE
     end
 
   fun negLin (coeffs, k) = (List.map (fn (x, c) => (x, ~c)) coeffs, ~k)
   fun constLin k = ([], k)
   fun varLin x = ([(x, 1)], 0)
 
-  fun le l = Atom (Le (normLin l))
-  fun lt l = Atom (Lt (normLin l))
-  fun ge l = Atom (Le (normLin (negLin l)))
-  fun gt l = Atom (Lt (normLin (negLin l)))
+  (* A form whose normalised or negated numbers do not fit is kept as given. *)
+  fun le l = Atom (Le (getOpt (toInt (toII l), l)))
+  fun lt l = Atom (Lt (getOpt (toInt (toII l), l)))
+  fun ge l = case toInt (negII (toII l)) of SOME m => Atom (Le m) | NONE => Not (Atom (Lt l))
+  fun gt l = case toInt (negII (toII l)) of SOME m => Atom (Lt m) | NONE => Not (Atom (Le l))
   fun eqZero l = And (le l, ge l)
 
   (* ---------- keys for dedup ---------- *)
 
-  fun termKey (Const s) = "c:" ^ s
-    | termKey (Fn (f, args)) =
-        "f:" ^ f ^ "[" ^ String.concatWith "," (List.map termKey args) ^ "]"
+  datatype key =
+      KEq of term * term
+    | KLe of (string * IntInf.int) list * IntInf.int
+    | KLt of (string * IntInf.int) list * IntInf.int
 
-  fun linKey (coeffs, k) =
-    String.concatWith "+" (List.map (fn (x, c) => Int.toString c ^ "*" ^ x) coeffs)
-    ^ "|" ^ Int.toString k
+  fun atomKey (Eq ts) = KEq ts
+    | atomKey (Le l) = KLe (toII l)
+    | atomKey (Lt l) = KLt (toII l)
 
-  fun atomKey (Eq (a, b)) =
-        let val ka = termKey a and kb = termKey b
-        in if ka <= kb then "EQ:" ^ ka ^ "=" ^ kb else "EQ:" ^ kb ^ "=" ^ ka end
-    | atomKey (Le l) = "LE:" ^ linKey (normLin l)
-    | atomKey (Lt l) = "LT:" ^ linKey (normLin l)
+  (* a = b and b = a are the same atom *)
+  fun sameKey (KEq (a, b), KEq (c, d)) =
+        (a = c andalso b = d) orelse (a = d andalso b = c)
+    | sameKey (k, l) = k = l
 
   (* ---------- EUF: congruence closure ---------- *)
 
   fun eufConsistent eqs diseqs =
     let
       fun addTerm t acc =
-        let val acc = if List.exists (fn u => termKey u = termKey t) acc then acc else acc @ [t]
+        let val acc = if List.exists (fn u => u = t) acc then acc else acc @ [t]
         in case t of Const _ => acc | Fn (_, args) => List.foldl (fn (a, ac) => addTerm a ac) acc args
         end
       val allTerms = List.foldl (fn ((a, b), ac) => addTerm b (addTerm a ac)) [] (eqs @ diseqs)
@@ -82,9 +101,8 @@ struct
         let
           val tv = Vector.fromList allTerms
           fun idOf t =
-            let val k = termKey t
-                fun go i = if i >= n then ~1
-                           else if termKey (Vector.sub (tv, i)) = k then i else go (i + 1)
+            let fun go i = if i >= n then ~1
+                           else if Vector.sub (tv, i) = t then i else go (i + 1)
             in go 0 end
           val parent = Array.tabulate (n, fn i => i)
           fun find i =
@@ -118,24 +136,12 @@ struct
 
   (* ---------- LRA: Fourier-Motzkin over the rationals ---------- *)
 
-  fun lraFeasible constraints =
+  (* a constraint: ((coeffs, k), strict)  meaning  sum + k (< if strict else <=) 0,
+     with the form normalised *)
+  fun feasible constraints =
     let
       val z = IntInf.fromInt 0
-      fun normII coeffs =
-        let
-          fun ins (x, c) [] = [(x, c)]
-            | ins (x, c) ((y, d) :: rest) =
-                (case String.compare (x, y) of
-                   LESS => (x, c) :: (y, d) :: rest
-                 | EQUAL => if IntInf.+ (c, d) = z then rest else (y, IntInf.+ (c, d)) :: rest
-                 | GREATER => (y, d) :: ins (x, c) rest)
-        in
-          List.foldl (fn ((x, c), acc) => if c = z then acc else ins (x, c) acc) [] coeffs
-        end
-      fun toII (coeffs, k) =
-        (normII (List.map (fn (x, c) => (x, IntInf.fromInt c)) coeffs), IntInf.fromInt k)
-      (* a constraint: (coeffs, k, strict)  meaning  sum + k (< if strict else <=) 0 *)
-      val cons0 = List.map (fn (lin, strict) => let val (cs, k) = toII lin in (cs, k, strict) end) constraints
+      val cons0 = List.map (fn ((cs, k), strict) => (cs, k, strict)) constraints
       fun getc x cs = case List.find (fn (y, _) => y = x) cs of SOME (_, c) => c | NONE => z
       fun scale m cs = List.map (fn (x, c) => (x, IntInf.* (m, c))) cs
       val allVars =
@@ -148,8 +154,8 @@ struct
           val cn = getc x csn     (* < 0 *)
           val mp = IntInf.~ cn    (* > 0 *)
           val mn = cp             (* > 0 *)
-          val cs = normII (scale mp csp @ scale mn csn)
-          val k = IntInf.+ (IntInf.* (mp, kp), IntInf.* (mn, kn))
+          val (cs, k) = normLin (scale mp csp @ scale mn csn,
+                                 IntInf.+ (IntInf.* (mp, kp), IntInf.* (mn, kn)))
         in
           (cs, k, sp orelse sn)
         end
@@ -167,13 +173,18 @@ struct
       List.all (fn (_, k, strict) => if strict then IntInf.< (k, z) else IntInf.<= (k, z)) finalCons
     end
 
+  fun lraFeasible constraints =
+    feasible (List.map (fn (l, strict) => (toII l, strict)) constraints)
+
   (* ---------- atom collection + Tseitin CNF ---------- *)
 
   fun collectAtoms f =
     let
       fun go f acc =
         case f of
-          Atom a => if List.exists (fn (k, _) => k = atomKey a) acc then acc else acc @ [(atomKey a, a)]
+          Atom a =>
+            let val k = atomKey a
+            in if List.exists (fn (k', _) => sameKey (k', k)) acc then acc else acc @ [(k, a)] end
         | Not g => go g acc
         | And (g, h) => go h (go g acc)
         | Or (g, h) => go h (go g acc)
@@ -221,7 +232,7 @@ struct
       fun atomId a =
         let val k = atomKey a
             fun go i = if i >= n then raise Fail "atomId"
-                       else if #1 (Vector.sub (av, i)) = k then i + 1 else go (i + 1)
+                       else if sameKey (#1 (Vector.sub (av, i)), k) then i + 1 else go (i + 1)
         in go 0 end
       val baseClauses = tseitin f atomId n
       fun truth model id =
@@ -234,8 +245,8 @@ struct
           val eufDiseqs = List.mapPartial (fn (_, Eq (a, b), false) => SOME (a, b) | _ => NONE) lits
           val lraCons =
             List.mapPartial
-              (fn (_, Le l, b) => SOME (if b then (l, false) else (negLin l, true))
-                | (_, Lt l, b) => SOME (if b then (l, true) else (negLin l, false))
+              (fn (_, Le l, b) => SOME (if b then (toII l, false) else (negII (toII l), true))
+                | (_, Lt l, b) => SOME (if b then (toII l, true) else (negII (toII l), false))
                 | _ => NONE) lits
           fun block keep =
             List.map (fn (id, _, b) => if b then ~id else id)
@@ -244,7 +255,7 @@ struct
           fun isArith (_, Eq _, _) = false | isArith _ = true
         in
           if not (eufConsistent eufEqs eufDiseqs) then SOME (block isEq)
-          else if not (lraFeasible lraCons) then SOME (block isArith)
+          else if not (feasible lraCons) then SOME (block isArith)
           else NONE
         end
       fun loop clauses round =
