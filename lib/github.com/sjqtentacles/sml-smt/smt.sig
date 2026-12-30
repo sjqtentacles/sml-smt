@@ -48,14 +48,17 @@ sig
 
   datatype result = SAT | UNSAT
 
-  (* linear-arithmetic smart constructors (build formulas) *)
+  (* linear-arithmetic smart constructors (build formulas).  Any int is fine as a
+     coefficient or constant: a form that cannot be normalised or negated in int
+     is kept as given, and `ge`/`gt` then build a negated `Lt`/`Le`. *)
   val le : linear -> formula       (* form <= 0 *)
   val lt : linear -> formula       (* form <  0 *)
   val ge : linear -> formula       (* form >= 0 *)
   val gt : linear -> formula       (* form >  0 *)
   val eqZero : linear -> formula   (* form  = 0 *)
 
-  (* helpers for assembling linear forms *)
+  (* helpers for assembling linear forms (`negLin` computes in int, so it can
+     overflow on the smallest one) *)
   val negLin : linear -> linear
   val constLin : int -> linear     (* the constant form k *)
   val varLin : string -> linear    (* the form 1*x *)

@@ -112,6 +112,48 @@ struct
                  (true, sat (M.And (eq a b, M.And (M.gt (lx "x"), M.lt (lin [("x", 1)] (~1))))))
       val () = checkBool "EUF-unsat & LRA-sat -> UNSAT"
                  (true, unsat (M.And (M.And (eq a b, ne a b), M.gt (lx "x"))))
+
+      val () = section "names that contain punctuation stay distinct"
+      fun le' l = M.Atom (M.Le l)
+      val () = checkBool "f(a,b) and f of one constant named a,c:b"
+                 (true, M.eufConsistent []
+                    [(M.Fn ("f", [a, b]), M.Fn ("f", [M.Const "a,c:b"]))])
+      val () = checkBool "f[] applied and a constant named f stay apart"
+                 (true, M.eufConsistent [] [(M.Fn ("f", []), M.Const "f")])
+      val () = checkBool "variable x+1*y and the sum x+y are two atoms"
+                 (true, sat (M.And (le' ([("x+1*y", 1)], 0),
+                                    M.Not (le' ([("x", 1), ("y", 1)], 0)))))
+      val () = checkBool "equations with = in a name are two atoms"
+                 (true, sat (M.And (eq (M.Const "a=c:b") c, ne a (M.Const "b=c:c"))))
+      val () = checkBool "b=a is the atom a=b" (true, unsat (M.And (eq a b, ne b a)))
+      val () = checkInt "and needs no theory round" (1, M.rounds (M.And (eq a b, ne b a)))
+      val () = checkInt "y+x+0*z is the atom x+y"
+                 (1, M.rounds (M.And (le' ([("y", 1), ("x", 1), ("z", 0)], 0),
+                                      M.Not (le' ([("x", 1), ("y", 1)], 0)))))
+
+      val () = section "numbers at the edge of int"
+      val big = 1073741824            (* 2^30 *)
+      val min = ~2147483648           (* ~2^31 *)
+      val () = checkBool "2^31*x <= 0 & x > 0 UNSAT"
+                 (true, unsat (M.And (M.le (lin [("x", big), ("x", big)] 0), M.gt (lx "x"))))
+      val () = checkBool "2^31*x <= 0 & x <= 0 SAT"
+                 (true, sat (M.And (M.le (lin [("x", big), ("x", big)] 0), M.le (lx "x"))))
+      val () = checkBool "2^31*x < 0 & x >= 0 UNSAT"
+                 (true, unsat (M.And (M.lt (lin [("x", big), ("x", big)] 0), M.ge (lx "x"))))
+      val () = checkBool "2^31*x >= 0 & x < 0 UNSAT"
+                 (true, unsat (M.And (M.ge (lin [("x", big), ("x", big)] 0), M.lt (lx "x"))))
+      val () = checkBool "ge of the constant ~2^31 UNSAT" (true, unsat (M.ge (M.constLin min)))
+      val () = checkBool "gt of the constant ~2^31 UNSAT" (true, unsat (M.gt (M.constLin min)))
+      val () = checkBool "eqZero of the constant ~2^31 UNSAT" (true, unsat (M.eqZero (M.constLin min)))
+      val () = checkBool "~2^31*x >= 0 & x > 0 UNSAT"
+                 (true, unsat (M.And (M.ge (lin [("x", min)] 0), M.gt (lx "x"))))
+      val () = checkBool "not (x <= 2^31) & x <= 0 UNSAT"
+                 (true, unsat (M.And (M.Not (le' ([("x", 1)], min)), M.le (lx "x"))))
+      val () = checkBool "not (x <= 2^31) & x >= 0 SAT"
+                 (true, sat (M.And (M.Not (le' ([("x", 1)], min)), M.ge (lx "x"))))
+      val () = checkBool "small forms are still built normalised"
+                 (true, M.ge (lin [("y", 1), ("x", 2), ("y", 1)] 3)
+                        = M.Atom (M.Le ([("x", ~2), ("y", ~2)], ~3)))
     in
       Harness.run ()
     end
